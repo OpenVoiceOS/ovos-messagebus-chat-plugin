@@ -23,6 +23,7 @@ The plugin is configured by the standard `ovos-plugin-manager` config block.
 | `port`         | int  | `8181`                   | OVOS messagebus port. Only consulted when `autoconnect` is `True`.                                                                                          |
 | `timeout`      | int  | `30`                     | Per-utterance wait in seconds. Refreshed every time a `speak` message arrives, so a multi-speak response does not time out mid-stream.                       |
 | `source_name`  | str  | `messagebus_chat_agent`  | Value written to `context.source` on the outgoing `recognizer_loop:utterance`. OVOS routing rules that exclude `messagebus_chat_agent` can use this.        |
+| `max_sessions` | int  | `256`                    | Number of chat sessions to keep in memory. When a new chat goes over the limit, the least recently used session is dropped, and that chat starts again without state. |
 
 ## Bus injection
 

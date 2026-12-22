@@ -5,8 +5,8 @@ An OVOS `ChatEngine` agent plugin that proxies user turns through a connected
 call sends the latest user utterance to the OVOS pipeline and collects the
 synthesized response.
 
-The plugin reuses the `SessionManager`-owned `Session` for each `session_id`.
-This keeps OVOS-side state across multi-turn conversations: active skills,
+OVOS keeps no state for a named session, so the plugin stores the `Session` of
+each `session_id` and sends it with the next turn. It holds the active skills,
 entity context, response-mode flags, and language. Skills that rely on
 `MycroftSkill.get_response()`, common_query disambiguation, or
 context-managed intents keep working across turns.
@@ -51,7 +51,7 @@ reply = agent.continue_chat(
 )
 print(reply.content)
 
-# next turn: same session_id reuses the Session, so OVOS skills that need
+# next turn: the same session_id sends the stored Session, so OVOS skills that need
 # follow-up context (get_response, common_query, dialog flow) keep working
 reply = agent.continue_chat(
     [
@@ -72,22 +72,23 @@ reply = agent.continue_chat(
 | `port`         | int  | `8181`                      | OVOS messagebus port (only used with `autoconnect`).                      |
 | `timeout`      | int  | `30`                        | Per-utterance wait, refreshed on every `speak` to allow multi-speak.       |
 | `source_name`  | str  | `messagebus_chat_agent`     | Value set on outgoing `context.source`. Useful for OVOS routing rules.    |
+| `max_sessions` | int  | `256`                       | Number of chat sessions to keep. The least recently used is dropped first. |
 
 ## Documentation
 
 Full developer docs live in [`docs/`](docs/):
 
 - [`docs/architecture.md`](docs/architecture.md): where the plugin fits in the
-  OVOS agent ecosystem and the SessionManager interplay.
+  OVOS agent ecosystem and who owns the session.
 - [`docs/configuration.md`](docs/configuration.md): every config key with
   behaviour notes.
 - [`docs/message_flow.md`](docs/message_flow.md): end-to-end turn lifecycle,
-  including the cross-turn Session reuse story.
+  including how a Session reaches the next turn.
 - [`docs/development.md`](docs/development.md): local tests, releases.
 
 ## Related projects
 
-- [OpenVoiceOS/ovos-bus-client](https://github.com/OpenVoiceOS/ovos-bus-client): owns the `SessionManager` and `Session` classes this plugin reuses across turns.
+- [OpenVoiceOS/ovos-bus-client](https://github.com/OpenVoiceOS/ovos-bus-client): provides the `Session` class that this plugin stores between turns.
 - [OpenVoiceOS/ovos-plugin-manager](https://github.com/OpenVoiceOS/ovos-plugin-manager): defines the `ChatEngine` agent template and the `opm.agents.chat` entry point this plugin implements.
 - [OpenVoiceOS/ovos-persona](https://github.com/OpenVoiceOS/ovos-persona): a chat-agent consumer that loads this plugin through plugin discovery.
 

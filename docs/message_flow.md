@@ -8,11 +8,9 @@ A single turn from `continue_chat` to `AgentMessage`.
 caller                       OVOSMessagebusChatAgent             OVOS bus
   |                                  |                              |
   | continue_chat(messages, sid) --->|                              |
-  |                                  | look up sess from            |
-  |                                  | SessionManager.sessions[sid] |
-  |                                  | (create if absent)           |
+  |                                  | look up the stored session   |
+  |                                  | of sid (create if absent)    |
   |                                  | apply lang/units overrides   |
-  |                                  | SessionManager.update(sess)  |
   |                                  |                              |
   |                                  | emit recognizer_loop:utterance ->
   |                                  |   context.session = sess.serialize()
@@ -27,42 +25,35 @@ caller                       OVOSMessagebusChatAgent             OVOS bus
   |                                  |  query.responses.append      |
   |                                  |                              |
   |                                  |<--- ovos.utterance.handled    |
+  |                                  |  store the session of sid    |
   |                                  |  query.handled.set()         |
   |                                  |                              |
   |<--- AgentMessage(ASSISTANT, ...) |                              |
 ```
 
-## Cross-turn `Session` reuse
-
-The interesting story is what happens **between** turns.
+## The session between turns
 
 Turn 1 (`session_id="kitchen"`):
 
-1. Agent reads `SessionManager.sessions["kitchen"]`. It is absent, so the
-   agent creates `Session(session_id="kitchen")` and registers it.
-2. Emits utterance with that Session attached.
+1. No session is stored for `kitchen`, so the agent creates
+   `Session(session_id="kitchen")`.
+2. It emits the utterance with that session attached.
 3. A skill (say, "weather") activates itself and calls `get_response`. It
-   mutates the Session: adds itself to `active_skills`, enters response-mode,
+   changes the session: adds itself to `active_skills`, enters response-mode,
    writes entity context.
-4. Every reply message the skill emits carries the mutated Session in
-   `context.session`.
-5. The agent's `_on_speak` callback calls `SessionManager.get(message)`, which
-   calls `Session.from_message` and writes the updated Session back into
-   `SessionManager.sessions["kitchen"]`.
+4. Every reply message carries the changed session in `context.session`.
+5. The agent stores the session of the replies.
 
 Turn 2 (`session_id="kitchen"`):
 
-1. Agent reads `SessionManager.sessions["kitchen"]`: **the mutated Session
-   from turn 1**.
-2. Emits the new utterance with that Session attached.
+1. The agent reads the stored session: **the one that turn 1 changed**.
+2. It emits the new utterance with that session attached.
 3. The "weather" skill sees its own `active_skills` entry and its
    `response-mode` flag, treats the new utterance as a follow-up, and resolves
    the conversation.
 
-This is the whole reason `OVOSMessagebusChatAgent` is a `ChatEngine` and not a
-single-shot solver. The agent owns none of this state, `SessionManager` does.
-By looking up by `session_id` instead of minting a fresh UUID, the plugin
-lets every multi-turn OVOS feature work transparently.
+See [Architecture](architecture.md#who-owns-the-session) for the ownership rule
+and for [late messages](architecture.md#late-messages-of-an-old-round).
 
 ## End-of-turn detection
 
@@ -97,8 +88,7 @@ which is the order skills emitted their `speak` calls.
 - Wake-word activation, STT, TTS: the agent's input is already text and its
   output is text.
 - Pipeline routing decisions (which skill handles what): owned by OVOS.
-- `mycroft.session.update` direct events: already consumed by
-  `SessionManager` before the agent sees them.
+- `mycroft.session.update` direct events: the agent does not listen to them.
 
 ---
 [← Configuration](configuration.md) · [Home](README.md) · [Development →](development.md)
