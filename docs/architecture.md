@@ -63,8 +63,8 @@ uses a named `session_id` is the store for its state (OVOS-SESSION-2 §2.2 and
 that client.
 
 `OVOSMessagebusChatAgent.chats` holds one serialized session per `session_id`,
-in memory. The `max_sessions` setting limits their number, and the least
-recently used session is dropped first.
+in memory. The `max_sessions` setting limits their number, and the session with
+the oldest last turn is dropped first.
 
 The plugin adopts the session of each `speak` that it returns to the caller,
 and of each `ovos.utterance.handled`. The latter is the recommended point for a

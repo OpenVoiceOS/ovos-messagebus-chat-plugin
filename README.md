@@ -72,7 +72,7 @@ reply = agent.continue_chat(
 | `port`         | int  | `8181`                      | OVOS messagebus port (only used with `autoconnect`).                      |
 | `timeout`      | int  | `30`                        | Per-utterance wait, refreshed on every `speak` to allow multi-speak.       |
 | `source_name`  | str  | `messagebus_chat_agent`     | Value set on outgoing `context.source`. Useful for OVOS routing rules.    |
-| `max_sessions` | int  | `256`                       | Number of chat sessions to keep. The least recently used is dropped first. |
+| `max_sessions` | int  | `256`                       | Number of chat sessions to keep. The one with the oldest last turn is dropped first. |
 
 ## Documentation
 
