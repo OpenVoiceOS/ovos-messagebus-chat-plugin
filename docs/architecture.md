@@ -97,6 +97,18 @@ round, the plugin ignores it: it adds no text to the answer, does not end the
 open round and does not replace the session. When no newer round exists, the
 session of a late `ovos.utterance.handled` is adopted.
 
+There is one exception: the answer to `get_response`. The handler of round 1
+asks a question and waits. Round 2 brings the answer, but the skill then speaks
+and ends with the context of round 1, and OVOS sends no
+`ovos.utterance.handled` for round 2 until its handler timeout. While a skill
+waits, the session has a `response_mode`. When the session of a new request or
+the stored one has it, the plugin also accepts the id of the round that this
+session came from, for each new round until the wait ends.
+
+The first `ovos.utterance.handled` closes the turn, and only messages of its
+round can change the session after that. The later marker of round 2 carries a
+session from before the end of the wait, so it is ignored.
+
 A reply without the id is matched by `session_id` only.
 
 ## Layering: this agent keeps no history, memory plugins are a no-op

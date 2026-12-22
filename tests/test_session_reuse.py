@@ -5,9 +5,11 @@ pipeline of these tests keeps none either. Everything is checked on the
 utterance messages that reach the bus.
 """
 import threading
+import time
 
+import pytest
 from ovos_bus_client.message import Message
-from ovos_bus_client.session import Session
+from ovos_bus_client.session import Session, SessionManager
 from ovos_plugin_manager.templates.agents import AgentMessage, MessageRole
 
 from ovos_messagebus_chat_plugin import OVOSMessagebusChatAgent
@@ -86,6 +88,85 @@ class TestFollowUp:
         _pipeline_reply(fake_bus, "lab", ["ok"])
         agent.continue_chat(_user("tack"), session_id="lab")
         assert _requests(fake_bus, "lab")[1].data["lang"].lower() == "sv-se"
+
+
+class TestGetResponse:
+    """The skill answers with the context of the round that asked the question."""
+
+    def _ask(self, fake_bus, session_id="kitchen"):
+        """Round 1: the skill asks and waits, so OVOS sends no end marker."""
+        agent = OVOSMessagebusChatAgent(bus=fake_bus, config={"timeout": 0.1})
+        waiting = {}
+
+        def on_utterance(msg):
+            sess = Session.deserialize(msg.context["session"])
+            sess.enable_response_mode("weather.skill")
+            waiting["context"] = {**msg.context, "session": sess.serialize()}
+            fake_bus.emit(Message("speak", {"utterance": "which city?"}, waiting["context"]))
+
+        fake_bus.once("recognizer_loop:utterance", on_utterance)
+        assert agent.continue_chat(_user("weather"), session_id=session_id).content == "which city?"
+        agent.config["timeout"] = 2
+        return agent, waiting["context"]
+
+    def _finish(self, fake_bus, context, text):
+        """The waiting handler gets its answer, speaks and ends."""
+        sess = Session.deserialize(context["session"])
+        sess.disable_response_mode("weather.skill")
+        ctx = {**context, "session": sess.serialize()}
+        fake_bus.once("recognizer_loop:utterance", lambda _: threading.Thread(target=lambda: (
+            fake_bus.emit(Message("speak", {"utterance": text}, ctx)),
+            fake_bus.emit(Message("ovos.utterance.handled", {}, ctx))), daemon=True).start())
+
+    def _check_normal_turn(self, agent, fake_bus, session_id="kitchen"):
+        _pipeline_reply(fake_bus, session_id, ["hi"])
+        assert agent.continue_chat(_user("hello"), session_id=session_id).content == "hi"
+        assert "response_mode" not in _requests(fake_bus, session_id)[-1].context["session"]
+
+    @pytest.mark.parametrize("session_id", ["kitchen", "default"])
+    def test_answer_has_the_id_of_the_first_round(self, fake_bus, session_id):
+        agent, context = self._ask(fake_bus, session_id)
+        self._finish(fake_bus, context, "weather in lisbon")
+        assert agent.continue_chat(_user("lisbon"), session_id=session_id).content == "weather in lisbon"
+        self._check_normal_turn(agent, fake_bus, session_id)
+
+    def test_default_session_opens_the_wait_after_the_question(self, fake_bus):
+        """OVOS publishes its own session apart from the ``speak`` message."""
+        agent = OVOSMessagebusChatAgent(bus=fake_bus, config={"timeout": 0.1})
+        seen = []
+        fake_bus.once("recognizer_loop:utterance", lambda msg: (
+            seen.append(msg),
+            fake_bus.emit(Message("speak", {"utterance": "which city?"}, msg.context))))
+        assert agent.continue_chat(_user("weather")).content == "which city?"
+        agent.config["timeout"] = 2
+        self._finish(fake_bus, seen[0].context, "weather in lisbon")
+        SessionManager.sessions["default"].enable_response_mode("weather.skill")
+        try:
+            assert agent.continue_chat(_user("lisbon")).content == "weather in lisbon"
+        finally:
+            SessionManager.sessions["default"].disable_response_mode("weather.skill")
+
+    def test_second_question_of_the_same_handler(self, fake_bus):
+        agent, context = self._ask(fake_bus)
+        agent.config["timeout"] = 0.1
+        fake_bus.once("recognizer_loop:utterance", lambda _: fake_bus.emit(
+            Message("speak", {"utterance": "which city, again?"}, context)))
+        assert agent.continue_chat(_user("mumble"), session_id="kitchen").content == "which city, again?"
+        # a turn with no answer at all does not lose the wait
+        assert agent.continue_chat(_user("mumble"), session_id="kitchen").content == ""
+        agent.config["timeout"] = 2
+        self._finish(fake_bus, context, "weather in lisbon")
+        assert agent.continue_chat(_user("lisbon"), session_id="kitchen").content == "weather in lisbon"
+        self._check_normal_turn(agent, fake_bus)
+
+    def test_late_end_of_the_answer_round_does_not_reopen_the_wait(self, fake_bus):
+        agent, context = self._ask(fake_bus)
+        self._finish(fake_bus, context, "weather in lisbon")
+        agent.continue_chat(_user("lisbon"), session_id="kitchen")
+        answer_round = _requests(fake_bus, "kitchen")[1]
+        assert "response_mode" in answer_round.context["session"]
+        fake_bus.emit(Message("ovos.utterance.handled", {}, answer_round.context))
+        self._check_normal_turn(agent, fake_bus)
 
 
 class TestIsolation:
@@ -181,3 +262,22 @@ class TestLateMessages:
         assert agent.continue_chat(_user("one"), session_id="kitchen").content == "hi"
         agent.continue_chat(_user("two"), session_id="kitchen")
         assert _active(_requests(fake_bus, "kitchen")[1]) == ["plain.skill"]
+
+    def test_round_that_times_out_leaves_the_newer_query_open(self, fake_bus):
+        agent = OVOSMessagebusChatAgent(bus=fake_bus, config={"timeout": 0.3})
+        first = threading.Thread(target=agent.continue_chat, args=(_user("one"),),
+                                 kwargs={"session_id": "kitchen"})
+        first.start()
+        while not _requests(fake_bus, "kitchen"):
+            time.sleep(0.01)
+        agent.config["timeout"] = 5
+
+        def on_utterance(msg):
+            def respond():
+                first.join(5)
+                fake_bus.emit(_speak(msg, "second answer"))
+                fake_bus.emit(_speak(msg, "", msg_type="ovos.utterance.handled"))
+            threading.Thread(target=respond, daemon=True).start()
+
+        fake_bus.on("recognizer_loop:utterance", on_utterance)
+        assert agent.continue_chat(_user("two"), session_id="kitchen").content == "second answer"

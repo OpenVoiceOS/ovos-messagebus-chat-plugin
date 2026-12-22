@@ -10,7 +10,7 @@ import threading
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Set
 
 from ovos_bus_client import MessageBusClient
 from ovos_bus_client.message import Message
@@ -31,7 +31,7 @@ class _Query:
     """Tracks an in-flight question for a single turn on a given session."""
     utterance: str
     session: Session
-    round_id: str = ""
+    round_ids: Set[str] = field(default_factory=set)
     responses: List[str] = field(default_factory=list)
     handled: threading.Event = field(default_factory=threading.Event)
     _extend_timeout: bool = False
@@ -39,14 +39,20 @@ class _Query:
 
 @dataclass
 class _Chat:
-    """The stored session of one chat and the round that it belongs to."""
-    round_id: str
+    """The state of one chat between turns.
+
+    ``round_ids`` are the rounds whose messages may change it. ``source`` is the
+    round that ``session`` came from.
+    """
+    round_ids: Set[str]
+    source: str
     session: Dict
 
 
-def _in_round(message: Message, round_id: str) -> bool:
+def _in_round(message: Message, round_ids: Set[str]) -> bool:
     """False for a late message of another round. A message with no round id passes."""
-    return message.context.get(ROUND_KEY, round_id) == round_id
+    round_id = message.context.get(ROUND_KEY)
+    return round_id is None or round_id in round_ids
 
 
 class OVOSMessagebusChatAgent(ChatEngine):
@@ -70,7 +76,7 @@ class OVOSMessagebusChatAgent(ChatEngine):
     The plugin is the client that owns each named session (OVOS-SESSION-2
     §2.5). It adopts the session of the replies and sends it with the next
     turn of the same ``session_id``. The ``"default"`` session belongs to OVOS,
-    and ``SessionManager`` holds it.
+    and ``SessionManager`` supplies the one that is sent.
     """
 
     def __init__(self, config: Optional[Dict] = None,
@@ -104,7 +110,7 @@ class OVOSMessagebusChatAgent(ChatEngine):
         sess = SessionManager.get(message)
         with self._lock:
             query = self.queries.get(sess.session_id)
-            if query is None or not _in_round(message, query.round_id):
+            if query is None or not _in_round(message, query.round_ids):
                 return
             query.responses.append(utt)
             query._extend_timeout = True
@@ -114,17 +120,27 @@ class OVOSMessagebusChatAgent(ChatEngine):
     def _on_turn_end(self, message: Message) -> None:
         sess = SessionManager.get(message)
         with self._lock:
-            self._adopt(message, sess)
+            chat = self._adopt(message, sess)
+            if chat is not None:
+                # one end marker closes the turn: when get_response ends, OVOS
+                # still holds the round of the answer, with an older session
+                chat.round_ids = {chat.source}
             query = self.queries.get(sess.session_id)
-            if query is not None and _in_round(message, query.round_id):
+            if query is not None and _in_round(message, query.round_ids):
                 query._extend_timeout = False
                 query.handled.set()
 
-    def _adopt(self, message: Message, sess: Session) -> None:
-        """Store ``sess`` as the state of its chat. The caller holds the lock."""
+    def _adopt(self, message: Message, sess: Session) -> Optional[_Chat]:
+        """Store ``sess`` as the state of its chat. The caller holds the lock.
+
+        Returns None if the message is not of a current round.
+        """
         chat = self.chats.get(sess.session_id)
-        if chat is not None and _in_round(message, chat.round_id):
-            chat.session = sess.serialize()
+        if chat is None or not _in_round(message, chat.round_ids):
+            return None
+        chat.session = sess.serialize()
+        chat.source = message.context.get(ROUND_KEY, chat.source)
+        return chat
 
     def _session_for(self, session_id: str,
                      lang: Optional[str] = None,
@@ -149,23 +165,37 @@ class OVOSMessagebusChatAgent(ChatEngine):
         """Register a query and send its utterance with the session of the chat."""
         with self._lock:
             sess = self._session_for(session_id, lang=lang, units=units)
-            query = _Query(utterance=utterance, session=sess, round_id=uuid.uuid4().hex)
+            round_id = source = uuid.uuid4().hex
+            round_ids = {round_id}
+            last = self.chats.get(session_id)
+            # the "default" session of SessionManager can lag behind the replies
+            if last is not None and (sess.response_mode or last.session.get("response_mode")):
+                # get_response holds the handler of an older round. The skill
+                # answers this utterance with the context of that round.
+                source = last.source
+                round_ids.add(source)
+            query = _Query(utterance=utterance, session=sess, round_ids=round_ids)
             self.queries[session_id] = query
-            if session_id != "default":
-                self.chats[session_id] = _Chat(query.round_id, sess.serialize())
-                self.chats.move_to_end(session_id)
-                if len(self.chats) > self.config.get("max_sessions", 256):
-                    self.chats.popitem(last=False)
+            self.chats[session_id] = _Chat(round_ids, source, sess.serialize())
+            self.chats.move_to_end(session_id)
+            if len(self.chats) > self.config.get("max_sessions", 256):
+                self.chats.popitem(last=False)
         self.bus.emit(Message(
             "recognizer_loop:utterance",
             {"utterances": [utterance], "lang": sess.lang},
             {
                 "session": sess.serialize(),
                 "source": self.config.get("source_name", "messagebus_chat_agent"),
-                ROUND_KEY: query.round_id,
+                ROUND_KEY: round_id,
             },
         ))
         return query
+
+    def _close(self, session_id: str, query: _Query) -> None:
+        """Remove a query, but not the one of a newer round of the same chat."""
+        with self._lock:
+            if self.queries.get(session_id) is query:
+                del self.queries[session_id]
 
     def continue_chat(self,
                       messages: List[AgentMessage],
@@ -192,8 +222,8 @@ class OVOSMessagebusChatAgent(ChatEngine):
         if last_user is None:
             raise ValueError("no user message in history")
 
+        query = self._start_round(last_user.content, session_id, lang, units)
         try:
-            query = self._start_round(last_user.content, session_id, lang, units)
             timeout = self.config.get("timeout", 30)
             query.handled.wait(timeout=timeout)
             while query._extend_timeout:
@@ -203,8 +233,7 @@ class OVOSMessagebusChatAgent(ChatEngine):
             content = "\n".join(query.responses)
             return AgentMessage(role=MessageRole.ASSISTANT, content=content)
         finally:
-            with self._lock:
-                self.queries.pop(session_id, None)
+            self._close(session_id, query)
 
     def stream_sentences(self,
                          messages: List[AgentMessage],
@@ -226,8 +255,8 @@ class OVOSMessagebusChatAgent(ChatEngine):
         if last_user is None:
             raise ValueError("no user message in history")
 
+        query = self._start_round(last_user.content, session_id, lang, units)
         try:
-            query = self._start_round(last_user.content, session_id, lang, units)
             timeout = self.config.get("timeout", 30)
             while not query.handled.is_set():
                 query.handled.wait(timeout=0.5)
@@ -241,8 +270,7 @@ class OVOSMessagebusChatAgent(ChatEngine):
             while query.responses:
                 yield query.responses.pop(0)
         finally:
-            with self._lock:
-                self.queries.pop(session_id, None)
+            self._close(session_id, query)
 
 
 __all__ = ["OVOSMessagebusChatAgent", "__version__"]
