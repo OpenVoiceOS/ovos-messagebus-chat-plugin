@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5a1](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/tree/0.1.5a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/compare/0.1.4a1...0.1.5a1)
+
+**Merged pull requests:**
+
+- fix: accept ovos-plugin-manager 3 [\#14](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/pull/14) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.4a1](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/tree/0.1.4a1) (2026-12-23)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/compare/0.1.3a1...0.1.4a1)
