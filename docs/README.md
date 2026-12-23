@@ -8,7 +8,7 @@ For end-user installation and usage, see the [top-level README](../README.md).
 ## Contents
 
 - [`architecture.md`](architecture.md): where this plugin fits in the OVOS
-  agent ecosystem, and the `SessionManager` interplay that gives it multi-turn
+  agent ecosystem, and how it owns the session of each chat to give multi-turn
   semantics.
 - [`configuration.md`](configuration.md): every configuration key the plugin
   reads, with defaults and behaviour notes.

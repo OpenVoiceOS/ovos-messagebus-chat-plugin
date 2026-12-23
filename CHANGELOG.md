@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4a1](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/tree/0.1.4a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/compare/0.1.3a1...0.1.4a1)
+
+**Merged pull requests:**
+
+- fix: keep the session of each chat between turns [\#15](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/pull/15) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.3a1](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/tree/0.1.3a1) (2026-08-31)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-messagebus-chat-plugin/compare/0.1.2a2...0.1.3a1)
