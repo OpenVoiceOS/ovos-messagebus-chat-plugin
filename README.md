@@ -1,96 +1,95 @@
 # OVOS Messagebus Chat Plugin
+<!-- agent-hint
+covers: what the plugin does, how to install it, one example and the configuration keys
+source: ovos_messagebus_chat_plugin/__init__.py, pyproject.toml
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/index.md
+-->
 
-An OVOS `ChatEngine` agent plugin that proxies user turns through a connected
-[OpenVoiceOS](https://github.com/OpenVoiceOS) messagebus. Each `continue_chat`
-call sends the latest user utterance to the OVOS pipeline and collects the
-synthesized response.
+This [OpenVoiceOS](https://github.com/OpenVoiceOS) chat agent plugin sends a user utterance to a running OVOS instance over its messagebus.
+The text that OVOS speaks in reply is the answer.
+Use it to give a persona, or your own program, the skills of an OVOS instance.
 
-OVOS keeps no state for a named session, so the plugin stores the `Session` of
-each `session_id` and sends it with the next turn. It holds the active skills,
-entity context, response-mode flags, and language. Skills that rely on
-`MycroftSkill.get_response()`, common_query disambiguation, or
-context-managed intents keep working across turns.
-
-## Installation
+## Install
 
 ```bash
-pip install ovos-messagebus-chat-plugin
+uv pip install --prerelease=allow ovos-messagebus-chat-plugin
 ```
 
-## Usage
+The package has only prereleases on PyPI. `--prerelease=allow` lets the installer take them.
+Install it in the environment of the program that loads the plugin.
+That program must be able to connect to the messagebus of the OVOS instance.
 
-### Via plugin discovery
-
-The plugin registers under `opm.agents.chat` with name `ovos-messagebus`. Any
-OVOS component that loads chat-agent plugins (e.g. `ovos-persona`) will pick it
-up automatically:
-
-```python
-from ovos_plugin_manager.agents import load_chat_agent_plugin
-
-agent_cls = load_chat_agent_plugin("ovos-messagebus")
-agent = agent_cls(config={"autoconnect": True, "host": "127.0.0.1", "port": 8181})
-```
-
-### Direct programmatic use
+## Example
 
 ```python
 from ovos_bus_client import MessageBusClient
-from ovos_messagebus_chat_plugin import OVOSMessagebusChatAgent
 from ovos_plugin_manager.templates.agents import AgentMessage, MessageRole
+from ovos_messagebus_chat_plugin import OVOSMessagebusChatAgent
 
-bus = MessageBusClient()
+bus = MessageBusClient(host="127.0.0.1", port=8181)
 bus.run_in_thread()
 bus.connected_event.wait()
 
-agent = OVOSMessagebusChatAgent(bus=bus, config={"timeout": 15})
-
+agent = OVOSMessagebusChatAgent(bus=bus)
 reply = agent.continue_chat(
     [AgentMessage(role=MessageRole.USER, content="what time is it?")],
     session_id="kitchen",
 )
 print(reply.content)
-
-# next turn: the same session_id sends the stored Session, so OVOS skills that need
-# follow-up context (get_response, common_query, dialog flow) keep working
-reply = agent.continue_chat(
-    [
-        AgentMessage(role=MessageRole.USER, content="what time is it?"),
-        AgentMessage(role=MessageRole.ASSISTANT, content=reply.content),
-        AgentMessage(role=MessageRole.USER, content="and tomorrow morning?"),
-    ],
-    session_id="kitchen",
-)
 ```
+
+The answer holds the text of each `speak` message of the turn, one on each line.
+The text depends on the skills of the OVOS instance.
 
 ## Configuration
 
-| Key            | Type | Default                     | Notes                                                                    |
-|----------------|------|-----------------------------|--------------------------------------------------------------------------|
-| `autoconnect`  | bool | `False`                     | Open an internal `MessageBusClient` on init.                              |
-| `host`         | str  | `127.0.0.1`                 | OVOS messagebus host (only used with `autoconnect`).                      |
-| `port`         | int  | `8181`                      | OVOS messagebus port (only used with `autoconnect`).                      |
-| `timeout`      | int  | `30`                        | Per-utterance wait, refreshed on every `speak` to allow multi-speak.       |
-| `source_name`  | str  | `messagebus_chat_agent`     | Value set on outgoing `context.source`. Useful for OVOS routing rules.    |
-| `max_sessions` | int  | `256`                       | Number of chat sessions to keep. The one with the oldest last turn is dropped first. |
+The plugin takes its settings from the `config` dictionary of its constructor.
+It does not read a plugin section of `mycroft.conf`.
+In a [persona](docs/persona.md), that dictionary is the block with the plugin name, `ovos-messagebus`:
+
+```json
+{
+  "name": "Open Voice OS",
+  "handlers": ["ovos-messagebus"],
+  "ovos-messagebus": {
+    "autoconnect": true,
+    "host": "127.0.0.1",
+    "port": 8181,
+    "timeout": 30,
+    "source_name": "messagebus_chat_agent",
+    "max_sessions": 256
+  }
+}
+```
+
+| Key | Default | Effect |
+| :--- | :--- | :--- |
+| `autoconnect` | `false` | When true, and you give no `bus`, the plugin opens its own messagebus client. |
+| `host` | `"127.0.0.1"` | The messagebus host for `autoconnect`. |
+| `port` | `8181` | The messagebus port for `autoconnect`. |
+| `timeout` | `30` | The length in seconds of one [wait period](docs/message_flow.md#wait-periods) for the reply. |
+| `source_name` | `"messagebus_chat_agent"` | The `context.source` value of each utterance that the plugin sends. |
+| `max_sessions` | `256` | The number of [chat sessions](docs/architecture.md) that the plugin keeps in memory. |
 
 ## Documentation
 
-Full developer docs live in [`docs/`](docs/):
-
-- [`docs/architecture.md`](docs/architecture.md): where the plugin fits in the
-  OVOS agent ecosystem and who owns the session.
-- [`docs/configuration.md`](docs/configuration.md): every config key with
-  behaviour notes.
-- [`docs/message_flow.md`](docs/message_flow.md): end-to-end turn lifecycle,
-  including how a Session reaches the next turn.
-- [`docs/development.md`](docs/development.md): local tests, releases.
+| Page | What you get there |
+| :--- | :--- |
+| [Run OVOS as a persona](docs/persona.md) | The persona file and the rules for this use. |
+| [Use the plugin from Python](docs/python.md) | The class, its methods, its errors and the limits of streaming. |
+| [Configuration](docs/configuration.md) | The connection to the messagebus and the effect of each key. |
+| [Sessions between turns](docs/architecture.md) | How a follow-up turn keeps its context. |
+| [Message flow](docs/message_flow.md) | The bus messages of one turn and the wait periods. |
+| [Development](docs/development.md) | Tests, checks and releases. |
+| [OVOS technical manual: personas](https://openvoiceos.github.io/beta-technical-manual/personas/) | Personas in OVOS, with `ovos-core` as a chat engine. |
 
 ## Related projects
 
-- [OpenVoiceOS/ovos-bus-client](https://github.com/OpenVoiceOS/ovos-bus-client): provides the `Session` class that this plugin stores between turns.
-- [OpenVoiceOS/ovos-plugin-manager](https://github.com/OpenVoiceOS/ovos-plugin-manager): defines the `ChatEngine` agent template and the `opm.agents.chat` entry point this plugin implements.
-- [OpenVoiceOS/ovos-persona](https://github.com/OpenVoiceOS/ovos-persona): a chat-agent consumer that loads this plugin through plugin discovery.
+- [ovos-bus-client](https://github.com/OpenVoiceOS/ovos-bus-client) gives the messagebus client and the `Session` class.
+- [ovos-plugin-manager](https://github.com/OpenVoiceOS/ovos-plugin-manager) defines the `ChatEngine` template and the `opm.agents.chat` entry point group.
+- [ovos-persona](https://github.com/OpenVoiceOS/ovos-persona) loads chat agent plugins as persona handlers.
 
 ## License
 
