@@ -1,7 +1,7 @@
-"""The agent itself stores no conversation state.
+"""The agent stores no conversation history.
 
-History lives in the caller's `messages` arg. Cross-turn OVOS state lives in
-SessionManager. The agent's job is to forward one utterance per call.
+History lives in the caller's `messages` arg. The agent forwards one utterance
+per call, with the OVOS session of the chat.
 """
 
 from ovos_plugin_manager.templates.agents import AgentMessage, MessageRole
@@ -46,8 +46,7 @@ class TestAgentIsStateless:
         _pipeline_reply(fake_bus, "k", ["b"])
         agent.continue_chat([_user("two")], session_id="k")
 
-        # the agent itself stores nothing turn-to-turn except in-flight queries
-        # (which get popped on completion)
+        # in-flight queries are popped on completion
         assert agent.queries == {}
 
     def test_each_call_is_a_one_shot_query(self, agent, fake_bus):

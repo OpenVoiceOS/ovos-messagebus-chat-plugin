@@ -39,24 +39,26 @@ def agent(fake_bus):
     return OVOSMessagebusChatAgent(bus=fake_bus, config={"timeout": 2})
 
 
-def _pipeline_reply(bus: FakeBus, session_id: str, utterances):
-    """Simulate the OVOS pipeline responding to the *next* utterance.
+def _pipeline_reply(bus: FakeBus, session_id: str, utterances, change=None):
+    """Simulate OVOS for the *next* utterance of ``session_id``.
 
-    Registers a one-shot handler on `recognizer_loop:utterance` that, when
-    triggered, fires the configured speaks followed by
-    `ovos.utterance.handled`. Replies are emitted on a separate thread so
-    the agent's blocking `continue_chat` call can return.
+    As in OVOS, nothing about the session is kept between utterances: each
+    reply carries the context of the request, with the session that arrived in
+    it. ``change`` edits that session, as a skill does. Replies are emitted on
+    a separate thread so the agent's blocking `continue_chat` can return.
     """
     fired = threading.Event()
 
-    def _on_utterance(_msg):
-        if fired.is_set():
+    def _on_utterance(msg):
+        if fired.is_set() or msg.context["session"]["session_id"] != session_id:
             return
         fired.set()
 
         def _respond():
-            sess = SessionManager.sessions.get(session_id) or Session(session_id=session_id)
-            ctx = {"session": sess.serialize()}
+            sess = Session.deserialize(msg.context["session"])
+            if change:
+                change(sess)
+            ctx = {**msg.context, "session": sess.serialize()}
             for utt in utterances:
                 bus.emit(Message("speak", {"utterance": utt}, ctx))
             bus.emit(Message("ovos.utterance.handled", {}, ctx))

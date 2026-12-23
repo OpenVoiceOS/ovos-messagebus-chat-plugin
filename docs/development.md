@@ -45,8 +45,9 @@ Tests live under `tests/`. Conventions:
 - Drive turns by emitting `speak` and `ovos.utterance.handled` on the
   `FakeBus` from the test body.
 - Each behaviour from `docs/message_flow.md` should have a corresponding test.
-- For cross-turn tests, reset `SessionManager.sessions` between test functions
-  (a `conftest.py` fixture handles this automatically).
+- For cross-turn tests, check the session of the `recognizer_loop:utterance`
+  messages on the bus. The fake pipeline must keep no session state of its own,
+  because OVOS keeps none.
 
 ## Release checklist
 
