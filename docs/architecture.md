@@ -1,175 +1,73 @@
-# Architecture
+# Sessions between turns
+<!-- agent-hint
+covers: which session the plugin sends with each turn and which reply messages change it
+source: ovos_messagebus_chat_plugin/__init__.py:OVOSMessagebusChatAgent._session_for, _start_round, _adopt, tests/test_session_reuse.py
+generated: no
+verify: python3 docs/check_examples.py
+see: message_flow.md
+-->
 
-```
-                    +------------------------+
-                    |   ChatEngine consumer  |
-                    | (ovos-persona, pipeline|
-                    |  matchers, tests, ...) |
-                    +-----------+------------+
-                                |
-              continue_chat(messages, session_id, lang, units)
-                                |
-                                v
-                    +------------------------+
-                    | OVOSMessagebusChatAgent|       opm.agents.chat
-                    | (this package)         |       entry point
-                    +-----------+------------+
-                                |
-                  recognizer_loop:utterance + context.session
-                                |
-                                v
-                       +-----------------+
-                       |   OVOS bus      |
-                       +--------+--------+
-                                |
-              speak ... speak ... ovos.utterance.handled
-                                |
-                                v
-                       (responses collected,
-                        Session state mutated
-                        by skills/pipeline)
-```
+A follow-up turn needs the state that the skills of the turn before wrote in the OVOS `Session`.
+This state includes the active skills, the intent context, the response mode and the language.
 
-## Responsibilities
+OVOS keeps no state for a named session between utterances (OVOS-SESSION-2 §2.2).
+The client of the session keeps it, and this plugin is that client.
 
-`OVOSMessagebusChatAgent` does three things, nothing more:
+## The stored sessions
 
-1. **Looks up the stored `Session`** of the call's `session_id`. If absent,
-   creates a fresh one.
-2. **Emits one `recognizer_loop:utterance`** on the OVOS bus, with the latest
-   user utterance from the `messages` argument and the serialized `Session`
-   attached to `context.session`.
-3. **Collects `speak` messages** addressed to that `session_id` until the
-   pipeline emits `ovos.utterance.handled`, then returns the joined content as
-   an `AgentMessage(role=ASSISTANT, ...)`. The session of these messages
-   replaces the stored one.
+The plugin keeps one session for each `session_id`, in memory.
+A restart of the program removes all of them.
 
-It does **not** own:
+- The first turn of a chat starts with a fresh `Session`. Its language, unit system and pipeline come from the configuration of the program that runs the plugin, unless the call gives `lang` or `units`.
+- `lang` and `units` in a call replace the values of the stored session.
+- Before the turn ends, each `speak` message that the plugin adds to an answer updates the stored session.
+- Each `ovos.utterance.handled` of the open round updates it too, also after the call returned.
+- When the number of chats is more than `max_sessions`, the plugin removes one. It removes the chat with the oldest last turn.
 
-- The `"default"` session. OVOS owns it, and the plugin reads it from
-  `SessionManager`.
-- TTS, STT, audio output. Those live elsewhere in the OVOS stack.
-- Conversation history. The caller passes `messages` on every call. The agent
-  reads only the latest user message and lets OVOS handle the rest through the
-  stored Session.
-- Multi-skill orchestration, common_query disambiguation, dialog flow. The
-  OVOS pipeline owns all of this. The agent just hands the utterance over.
+A different `session_id` is a different conversation.
 
-## Who owns the session
+## The default session
 
-OVOS holds no state for a named session between utterances. The client that
-uses a named `session_id` is the store for its state (OVOS-SESSION-2 §2.2 and
-§2.5), and `SessionManager` keeps only the `"default"` session. This plugin is
-that client.
+The session id `default` belongs to the OVOS device (OVOS-SESSION-2 §2.5).
+For this id, the plugin does not send its stored copy.
+It sends the default session that `SessionManager` holds in the program.
 
-`OVOSMessagebusChatAgent.chats` holds one serialized session per `session_id`,
-in memory. The `max_sessions` setting limits their number, and the session with
-the oldest last turn is dropped first.
+Give each chat its own `session_id`.
+A reply that has no round id matches on the session id only.
+With `default`, another turn of that session can thus add text to the answer, or end the call.
 
-The plugin adopts the session of each `speak` that it returns to the caller,
-and of each `ovos.utterance.handled`. The latter is the recommended point for a
-client to adopt a session (OVOS-SESSION-2 §3.3).
+## History and memory
 
-## Multi-turn semantics
+The plugin keeps no conversation history.
+It reads the last user message of `messages` and sends only that text to OVOS.
+A memory plugin that adds earlier messages or a system prompt does not change what OVOS receives.
 
-Each `continue_chat` call:
+## Late messages of an earlier round
 
-1. Reads the stored session of the `session_id`, or creates one.
-2. Sends the utterance with that session attached.
-3. OVOS skills change the session: they activate themselves, write to
-   `IntentContextManager`, enter response-mode, and change `lang`. Every reply
-   message carries the changed session in `context.session`.
-4. The plugin stores the session of the replies.
-5. The next `continue_chat` with the same `session_id` sends that session.
+A call can return before OVOS ends the turn.
+The messages of that turn can then arrive during the next turn of the same chat.
 
-This is what makes `MycroftSkill.get_response()`, common_query
-disambiguation, and context-managed intent matching work across turns.
+Each utterance carries a unique id in `context.messagebus_chat_round`.
+OVOS copies the context of a request to its replies.
+When a reply has the id of an earlier round, the plugin ignores it:
 
-## Late messages of an old round
+- the text does not enter the answer,
+- the open round does not end,
+- the stored session does not change.
 
-A call can time out while OVOS still works on the request. The messages of that
-round can then arrive during or after the next round of the same chat, and the
-bus guarantees no order.
+When no later round exists, a late `ovos.utterance.handled` updates the stored session.
 
-Each request carries a unique id in `context.messagebus_chat_round`. OVOS copies
-the context of a request to its replies. When a reply carries the id of an older
-round, the plugin ignores it: it adds no text to the answer, does not end the
-open round and does not replace the session. When no newer round exists, the
-session of a late `ovos.utterance.handled` is adopted.
+## The answer to a skill question
 
-There is one exception: the answer to `get_response`. The handler of round 1
-asks a question and waits. Round 2 brings the answer, but the skill then speaks
-and ends with the context of round 1, and OVOS sends no
-`ovos.utterance.handled` for round 2 until its handler timeout. While a skill
-waits, the session has a `response_mode`. When the session of a new request or
-the stored one has it, the plugin also accepts the id of the round that this
-session came from, for each new round until the wait ends.
+A skill that uses `get_response` speaks its question and waits.
+The next call brings the answer.
+The skill then speaks with the context of the first round.
 
-The first `ovos.utterance.handled` closes the turn, and only messages of its
-round can change the session after that. The later marker of round 2 carries a
-session from before the end of the wait, so it is ignored.
+While the session has a `response_mode`, the plugin also accepts the id of that first round.
+The first `ovos.utterance.handled` closes the turn.
+After that, only a message of the round that gave the stored session can change it, or a message with no round id.
 
-A reply without the id is matched by `session_id` only.
-
-## Layering: this agent keeps no history, memory plugins are a no-op
-
-`OVOSMessagebusChatAgent` treats every `continue_chat` call as a **one-off
-query**. It reads only the latest `MessageRole.USER` entry from `messages`
-and ignores the rest. It does not store history, summarize prior turns,
-embed anything, or carry conversation context across calls in its own state.
-
-This is intentional. AgentMemory plugins (`opm.agents.memory`,
-`AgentContextManager` and friends) exist to augment the `messages` list:
-prepend recall, inject summaries, retrieve embeddings, all **before** a
-`ChatEngine` sees it. Layering one in front of this agent is supported and
-recommended for LLM-style memory. As far as this agent is concerned, that
-layering has **no effect on how the OVOS pipeline behaves**. The agent only
-forwards the most recent user utterance to the bus, exactly as if it arrived
-from a microphone.
-
-What makes multi-turn conversations work is not memory at the agent layer.
-It is **the OVOS session that travels with each turn**:
-
-- `active_skills`, response-mode flags, intent-context entities, and language
-  all live on the `Session` object.
-- Skills change it, and each reply carries it back.
-- The plugin stores it and sends it with the next turn of the same
-  `session_id`.
-
-If a caller
-changes `session_id` between turns, OVOS sees a brand-new conversation. That
-is the correct, documented behavior, not a bug.
-
-In short:
-
-| Concern                                            | Lives where                                     |
-|----------------------------------------------------|-------------------------------------------------|
-| Conversation history fed to an LLM                 | `opm.agents.memory` plugin (separate package)   |
-| OVOS pipeline state (skills, context, dialog flow) | `Session`, stored per chat by this plugin       |
-| Forwarding a turn to the OVOS bus                  | This plugin                                     |
-
-The three layers compose cleanly because they own disjoint slices of state.
-
-## Threading
-
-- The OVOS `MessageBusClient` (when autoconnected) runs its own background
-  thread.
-- `_on_speak` and `_on_turn_end` execute on the bus thread.
-- `continue_chat` and `stream_sentences` execute on the caller's thread and
-  block on `query.handled.wait()`.
-- An internal `Lock` guards `self.queries` and `self.chats` because the bus
-  thread and the caller thread both touch them.
-
-## End-of-turn signal
-
-The plugin treats `ovos.utterance.handled` as authoritative for "this turn is
-done." Skills emit zero or more `speak` messages, then the pipeline emits
-exactly one `ovos.utterance.handled`. A rolling timeout
-(`_extend_timeout`) protects against pipelines that pause between speaks
-without the agent giving up too early.
-
-If `ovos.utterance.handled` never arrives, the configured `timeout` bounds
-the wait and the agent returns whatever it has.
+For the timing of this exchange, see [Follow-up questions](configuration.md#follow-up-questions).
 
 ---
-[Home](README.md) · [Configuration →](configuration.md)
+[← Prev](configuration.md) · [Home](index.md) · [Next →](message_flow.md)

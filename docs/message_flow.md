@@ -1,94 +1,52 @@
-# Message Flow
+# Message flow
+<!-- agent-hint
+covers: the bus messages of one turn and when a call returns
+source: ovos_messagebus_chat_plugin/__init__.py:OVOSMessagebusChatAgent.bind, _start_round, continue_chat, stream_sentences
+generated: no
+verify: python3 docs/check_examples.py
+see: development.md
+-->
 
-A single turn from `continue_chat` to `AgentMessage`.
+One call sends one utterance and collects the replies for its session.
 
-## Turn lifecycle
-
-```
-caller                       OVOSMessagebusChatAgent             OVOS bus
-  |                                  |                              |
-  | continue_chat(messages, sid) --->|                              |
-  |                                  | look up the stored session   |
-  |                                  | of sid (create if absent)    |
-  |                                  | apply lang/units overrides   |
-  |                                  |                              |
-  |                                  | emit recognizer_loop:utterance ->
-  |                                  |   context.session = sess.serialize()
-  |                                  |                              |
-  |                                  |              (pipeline runs)
-  |                                  |                              |
-  |                                  |<--- speak (utt #1, session)  |
-  |                                  |  query.responses.append      |
-  |                                  |  _extend_timeout = True      |
-  |                                  |                              |
-  |                                  |<--- speak (utt #2, session)  |
-  |                                  |  query.responses.append      |
-  |                                  |                              |
-  |                                  |<--- ovos.utterance.handled    |
-  |                                  |  store the session of sid    |
-  |                                  |  query.handled.set()         |
-  |                                  |                              |
-  |<--- AgentMessage(ASSISTANT, ...) |                              |
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant P as Plugin
+    participant O as OVOS messagebus
+    C->>P: continue_chat(messages, session_id)
+    P->>O: recognizer_loop:utterance
+    O-->>P: speak
+    O-->>P: speak
+    O-->>P: ovos.utterance.handled
+    P-->>C: AgentMessage
 ```
 
-## The session between turns
+## Bus messages
 
-Turn 1 (`session_id="kitchen"`):
+| Message | Direction | Content that the plugin uses |
+| :--- | :--- | :--- |
+| `recognizer_loop:utterance` | sends | data `utterances`, `lang`; context `session`, `source`, `messagebus_chat_round` |
+| `speak` | receives | data `utterance`; context `session`, `messagebus_chat_round` |
+| `ovos.utterance.handled` | receives | context `session`, `messagebus_chat_round` |
 
-1. No session is stored for `kitchen`, so the agent creates
-   `Session(session_id="kitchen")`.
-2. It emits the utterance with that session attached.
-3. A skill (say, "weather") activates itself and calls `get_response`. It
-   changes the session: adds itself to `active_skills`, enters response-mode,
-   writes entity context.
-4. Every reply message carries the changed session in `context.session`.
-5. The agent stores the session of the replies.
+The plugin matches a reply to a call by the session id.
+A reply with no session in its context counts as the session `default`.
+The [round id](architecture.md#late-messages-of-an-earlier-round) rejects a reply of an earlier turn.
 
-Turn 2 (`session_id="kitchen"`):
+## Wait periods
 
-1. The agent reads the stored session: **the one that turn 1 changed**.
-2. It emits the new utterance with that session attached.
-3. The "weather" skill sees its own `active_skills` entry and its
-   `response-mode` flag, treats the new utterance as a follow-up, and resolves
-   the conversation.
+`continue_chat` waits for `ovos.utterance.handled` in periods of `timeout` seconds.
 
-See [Architecture](architecture.md#who-owns-the-session) for the ownership rule
-and for [late messages](architecture.md#late-messages-of-an-old-round).
+1. When `ovos.utterance.handled` arrives, the call returns.
+2. When a period ends and a `speak` arrived during it, the call waits one more period.
+3. When a period ends with no `speak`, the call returns the text that it has.
 
-## End-of-turn detection
+The call joins the texts of the `speak` messages with newlines.
+When none arrived, the answer is an empty string.
 
-The OVOS pipeline emits exactly one `ovos.utterance.handled` per utterance,
-after every skill that wanted to respond has spoken. The agent uses that as
-the turn-complete signal.
-
-The rolling timeout handles multi-`speak` responses:
-
-```
-speak           -> _extend_timeout = True
-speak           -> _extend_timeout = True
-... pause ...
-(timeout slice elapses with _extend_timeout=True → wait once more)
-ovos.utterance.handled -> _extend_timeout = False, handled.set()
-```
-
-The wait loop only exits when either `handled` is set or a full `timeout`
-slice elapses with no further `speak` activity. This means a skill that
-streams sentences one at a time over several seconds still completes cleanly.
-
-## Streaming
-
-`stream_sentences` yields each `speak` content as it arrives instead of
-joining at the end. It uses the same end-of-turn detection and the same
-rolling timeout. The yield ordering matches the OVOS bus emission order,
-which is the order skills emitted their `speak` calls.
-
-## What does *not* flow through this plugin
-
-- Binary payloads (audio data): a different OVOS subsystem entirely.
-- Wake-word activation, STT, TTS: the agent's input is already text and its
-  output is text.
-- Pipeline routing decisions (which skill handles what): owned by OVOS.
-- `mycroft.session.update` direct events: the agent does not listen to them.
+`stream_sentences` uses other wait rules.
+See its [limits](python.md#limits-of-stream_sentences).
 
 ---
-[← Configuration](configuration.md) · [Home](README.md) · [Development →](development.md)
+[← Prev](architecture.md) · [Home](index.md) · [Next →](development.md)
